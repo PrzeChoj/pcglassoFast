@@ -367,10 +367,10 @@ R_step_dual <- function(C, D, lambda, alpha, R_curr, R_inv_curr, tolerance_full_
       max_inner_iter = planned_sweeps * p
     )
 
-    if (any(is.nan(resR$Rinv)) | any(is.nan(resR$R))) {
-      warn("NaNs introduced in dual calculations")
-      # TODO: Return with code error
-      return()
+    has_nan <- c(R = any(is.nan(resR$R)), Rinv = any(is.nan(resR$Rinv)))
+    if (any(has_nan)) {
+      stop("ROptimDual returned NaN in ", paste(names(has_nan)[has_nan], collapse = " and "),
+           " at D-R cycle ", iteration_number, ".", call. = FALSE)
     }
     iterations_in_dual_done <- iterations_in_dual_done + resR$outer.count
     if (verbose >= 5) {
