@@ -234,9 +234,9 @@ pcglassoFast <- function(
         tol_QP = tol_QP
       )
     } else {
-      for (halvings in 0:10) {
-        if (halvings > 0L) {
-          D <- D_old + (D_result$D - D_old) / 2^halvings
+      for (retries in 0:10) {
+        if (retries > 0L) {
+          D <- D_old + (D_result$D - D_old) * 0.1^retries
           proposed_objective <- function_to_optimize(R_symetric, D, C, lambda, alpha)
           improvement_D <- proposed_objective - objective_history[length(objective_history)]
         }
@@ -252,7 +252,7 @@ pcglassoFast <- function(
     if (solver_R == "dual" && !is.null(R_result$nonfinite_matrices)) {
       stop("ROptimDual returned non-finite values in ",
            paste(R_result$nonfinite_matrices, collapse = " and "),
-           " at D-R cycle ", iteration_number, " after ", halvings, " halvings (",
+           " at D-R cycle ", iteration_number, " after ", retries, " retries (",
            R_result$iterations_done, " sweeps in the final attempt).", call. = FALSE)
     }
     objective_history <- c(objective_history, proposed_objective)
