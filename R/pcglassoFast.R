@@ -211,19 +211,12 @@ pcglassoFast <- function(
       stop("D optimization worsen the objective; this should not occur")
     }
 
-    if (improvement_D < improvement_R) {
-      new_tol_D_curr <- max(tol_D, tol_D_curr / times_tol_D_decrease)
-      if ((verbose >= 3) & (tol_D < tol_D_curr)) {
-        message(paste0("Decreasing tol_D_curr to ", new_tol_D_curr))
-      }
-      tol_D_curr <- new_tol_D_curr
-    }
-
     if (proposed_objective <= objective_history[length(objective_history)] - (tol_D * 2)) {
       break
     }
+    D_old <- D
     D <- D_result$D
-    objective_history <- c(objective_history, proposed_objective)
+    iteration_number <- (length(objective_history) + 1L) / 2
 
     # R step
     R_step <- switch(
@@ -236,19 +229,33 @@ pcglassoFast <- function(
       R_result <- R_step(
         C, D, lambda, alpha, R, R_inv, tolerance, times_tol_R_decrease,
         tol_R, tol_R_curr, max_iter_R, max_iter_R_outer,
-        objective_history[length(objective_history)], verbose,
-        length(objective_history) / 2,
+        proposed_objective, verbose, iteration_number,
         R_dual_box_curr = R_dual_box,
         tol_QP = tol_QP
       )
     } else {
-      R_result <- R_step(
-        C, D, lambda, alpha, R, R_inv, tolerance, times_tol_R_decrease,
-        tol_R, tol_R_curr, max_iter_R, max_iter_R_outer,
-        objective_history[length(objective_history)], verbose,
-        length(objective_history) / 2
-      )
+      for (halvings in 0:10) {
+        if (halvings > 0L) {
+          D <- D_old + (D_result$D - D_old) / 2^halvings
+          proposed_objective <- function_to_optimize(R_symetric, D, C, lambda, alpha)
+          improvement_D <- proposed_objective - objective_history[length(objective_history)]
+        }
+        R_result <- R_step(
+          C, D, lambda, alpha, R, R_inv, tolerance, times_tol_R_decrease,
+          tol_R, tol_R_curr, max_iter_R, max_iter_R_outer,
+          proposed_objective, verbose, iteration_number
+        )
+        if (solver_R != "dual" || is.null(R_result$nonfinite_matrices)) break
+      }
     }
+
+    if (solver_R == "dual" && !is.null(R_result$nonfinite_matrices)) {
+      stop("ROptimDual returned non-finite values in ",
+           paste(R_result$nonfinite_matrices, collapse = " and "),
+           " at D-R cycle ", iteration_number, " after ", halvings, " halvings (",
+           R_result$iterations_done, " sweeps in the final attempt).", call. = FALSE)
+    }
+    objective_history <- c(objective_history, proposed_objective)
 
     if (solver_R == "primal_dual" && !is.null(R_result$qp_diagnostics)) {
       for (name in names(qp_diagnostics)) {
@@ -274,6 +281,14 @@ pcglassoFast <- function(
         message("Ending optimization as objective worsen after the R optimizaiton.")
       }
       break
+    }
+
+    if (improvement_D < improvement_R) {
+      new_tol_D_curr <- max(tol_D, tol_D_curr / times_tol_D_decrease)
+      if ((verbose >= 3) & (tol_D < tol_D_curr)) {
+        message(paste0("Decreasing tol_D_curr to ", new_tol_D_curr))
+      }
+      tol_D_curr <- new_tol_D_curr
     }
 
     R <- R_result$R
@@ -367,12 +382,14 @@ R_step_dual <- function(C, D, lambda, alpha, R_curr, R_inv_curr, tolerance_full_
       max_inner_iter = planned_sweeps * p
     )
 
-    has_nan <- c(R = any(is.nan(resR$R)), Rinv = any(is.nan(resR$Rinv)))
-    if (any(has_nan)) {
-      stop("ROptimDual returned NaN in ", paste(names(has_nan)[has_nan], collapse = " and "),
-           " at D-R cycle ", iteration_number, ".", call. = FALSE)
-    }
     iterations_in_dual_done <- iterations_in_dual_done + resR$outer.count
+    nonfinite <- c(R = !all(is.finite(resR$R)),
+                   Rinv = !all(is.finite(resR$Rinv)),
+                   R_symetric = !all(is.finite(resR$R_symetric)))
+    if (any(nonfinite)) {
+      return(list(nonfinite_matrices = names(nonfinite)[nonfinite],
+                  iterations_done = iterations_in_dual_done))
+    }
     if (verbose >= 5) {
       print("=== After R step ===")
       print(paste0("dual objective: ", round(determinant(resR$Rinv)$modulus - sum(diag(resR$Rinv)), digits_to_print)))
