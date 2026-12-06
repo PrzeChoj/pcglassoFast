@@ -16,14 +16,15 @@
 #' @param tolerance (double > 0) Outer loop convergence threshold; stops when
 #'   objective improvement in a single iteration < tolerance.
 #' @param solver_R (character) Optimization method for R-step: \code{"dual"} (Fortran,
-#'   default), \code{"primal"} (C++), or \code{"primal_dual"} (C++).
+#'   default), \code{"primal"}, \code{"primal_dual"}, or the experimental
+#'   columnwise C++ solver \code{"Dual2"}. Solver names are case-insensitive.
 #' @param tol_R (double > 0) Inner convergence tolerance for R-step optimization.
 #' @param tol_QP (finite double > 0) Projected KKT tolerance for each box-constrained
-#'   quadratic subproblem of \code{solver_R = "primal_dual"}. Default: \code{1e-10}.
-#'   This controls the inner QP, independently of \code{tol_R} (R sweeps) and
-#'   \code{tolerance} (the full fit). It is unused by the other solvers.
+#'   quadratic subproblem of \code{"primal_dual"} and \code{"Dual2"}. Default: \code{1e-10}.
+#'   Dual2 may solve a column more accurately to meet its R-step residual tolerance.
+#'   The outer fit uses \code{tolerance}.
 #' @param max_iter_R (integer) Maximum R sweeps for the primal solver or QP
-#'   iterations for the primal-dual solver. The dual solver sets its per-column
+#'   iterations per column for the primal-dual and Dual2 solvers. The dual solver sets its per-column
 #'   LASSO limit to the planned number of sweeps times the matrix dimension.
 #' @param max_iter_R_outer (integer) Maximum iterations for R-step dual solver.
 #' @param tol_D (double > 0) Inner convergence tolerance for D-step optimization.
@@ -33,6 +34,9 @@
 #'   approximation (FALSE) in D-step Newton method.
 #' @param verbose (integer, 0--5) Logging detail. 0 = silent; 1 = termination reason;
 #'   2 = objective; 3--4 = tolerance adaptation; 5 = detailed R-step diagnostics.
+#' @param start_elapsed A reading of \code{proc.time()[["elapsed"]]} from the same
+#'   R process. Defaults to the time at function entry. To include setup time,
+#'   save this value before preparing the starting matrices and pass it here.
 #'
 #' @details
 #' \strong{Objective Function:}
@@ -50,6 +54,11 @@
 #' Alternates between D-step (diagonal optimization via Newton-Raphson) and R-step
 #' (correlation optimization via coordinate descent) until convergence or max iterations.
 #' Adaptively tightens inner tolerances during outer loop for efficiency.
+#' Dual2 uses a factorization of the standardized covariance and keeps the dual
+#' correction separate to reduce cancellation on ill-conditioned inputs. It uses
+#' inner residual tolerances of at most \code{1e-10} for R and \code{1e-9} for D.
+#' A Dual2 fit uses the same objective-gain criterion for completing a fit and
+#' recording tolerance checkpoints as the other solvers.
 #'
 #' @return List with elements:
 #' \itemize{
@@ -60,7 +69,9 @@
 #'   \item \code{R_inv}: Inverse of R.
 #'   \item \code{n_iters}: Number of outer loop iterations.
 #'   \item \code{objective}: Objective value history.
-#'   \item \code{optimization_time}: Runtime of the optimization.
+#'   \item \code{optimization_time}: Elapsed time (\code{difftime} in seconds)
+#'     from \code{start_elapsed} to the end of optimization for a scalar tolerance,
+#'     or to the first full cycle reaching the corresponding threshold for a vector.
 #'   \item \code{qp_diagnostics}: For \code{primal_dual}, cumulative QP diagnostics
 #'     across all attempted R steps, including rejected proposals: \code{calls},
 #'     \code{iterations}, \code{limit_hits}, \code{unconverged}, \code{tolerance},
@@ -94,16 +105,36 @@ pcglassoFast <- function(
     R0_inv = solve(R0),
     D0 = rep(1, nrow(S))/sqrt(diag(S)),
     max_iter = 1000, tolerance = 1e-3,
-    solver_R = c("dual", "primal", "primal_dual"),
+    solver_R = c("dual", "primal", "primal_dual", "dual2"),
     tol_R = 1e-8,
     max_iter_R = 20, max_iter_R_outer = 5000,
     tol_D = 1e-8,
     max_iter_D_newton = 5000, max_iter_D_ls = 100,
     diagonal_Newton = TRUE,
     verbose = 0,
-    tol_QP = 1e-10) {
-  solver_R <- tolower(solver_R)
+    tol_QP = 1e-10,
+    start_elapsed = proc.time()[["elapsed"]]) {
+  force(start_elapsed)
+  if (!is.numeric(start_elapsed) || length(start_elapsed) != 1L ||
+      !is.null(dim(start_elapsed)) || !is.finite(start_elapsed) ||
+      start_elapsed > proc.time()[["elapsed"]]) {
+    stop("start_elapsed must be a finite elapsed-time reading at or before function entry.", call. = FALSE)
+  }
+  solver_R <- .normalize_solver_name(solver_R)
   solver_R <- match.arg(solver_R)
+  if (!is.numeric(tolerance) || !is.null(dim(tolerance)) || !length(tolerance) ||
+      any(!is.finite(tolerance)) || any(tolerance <= 0) || any(diff(tolerance) >= 0)) {
+    stop("tolerance must contain finite positive numbers in strictly decreasing order.", call. = FALSE)
+  }
+  thresholds <- tolerance
+  multiple_thresholds <- length(thresholds) > 1L
+  tolerance <- thresholds[[length(thresholds)]]
+  if (multiple_thresholds) {
+    next_threshold <- 1L
+    checkpoints <- list()
+    checkpoint_index <- rep(NA_integer_, length(thresholds))
+    stop_reason <- "max_iter was reached"
+  }
   if (!is.numeric(tol_QP) || length(tol_QP) != 1L ||
       !is.finite(tol_QP) || tol_QP <= 0) {
     stop("tol_QP must be a finite, positive number.", call. = FALSE)
@@ -127,7 +158,7 @@ pcglassoFast <- function(
     !is.null(R0),
     is.numeric(lambda), lambda >= 0,
     is.numeric(alpha), alpha < 1,
-    max_iter >= 1, tolerance > 0,
+    max_iter >= 1,
     is.matrix(R0), is.matrix(R0_inv),
     length(diagonal_Newton) == 1, is.logical(diagonal_Newton), !is.na(diagonal_Newton),
     all(diag(R0) == 1),
@@ -170,13 +201,21 @@ pcglassoFast <- function(
     list(calls = 0, iterations = 0, limit_hits = 0, unconverged = 0)
   } else NULL
   C <- cov2cor(S)
-  strating_time <- Sys.time()
+  full_time_D_optim <- 0
+  D_iterations <- integer(0)
+  R_iterations <- integer(0)
   digits_to_print <- max(0, -floor(log10(tolerance)))
 
   R_symetric <- (R + t(R))/2
 
   stop_loop <- FALSE
-  objective_history <- function_to_optimize(R, D, C, lambda, alpha)
+  if (solver_R == "dual2") {
+    dual2_state <- dual2_init_cpp(C, R_symetric, D)
+    F <- dual2_state$F
+    objective_history <- .dual2_objective(dual2_state, R_symetric, D, lambda, alpha)
+  } else {
+    objective_history <- function_to_optimize(R, D, C, lambda, alpha)
+  }
   if (verbose >= 2) {
     print(paste0("Iteration 0. Objective: ", round(objective_history, digits_to_print)))
   }
@@ -190,16 +229,25 @@ pcglassoFast <- function(
     if (verbose >= 5) {
       print("=== D step ===")
     }
-    A <- C * R_symetric
-    D_result <- DOptim(
-      A = A,
-      d0 = D,
-      tol = tol_D_curr,
-      max_newton_iter = max_iter_D_newton,
-      max_ls_steps = max_iter_D_ls,
-      alpha = alpha, diagonal_Newton = diagonal_Newton
-    )
-    proposed_objective <- function_to_optimize(R_symetric, D_result$D, C, lambda, alpha)
+    if (solver_R != "dual2") A <- C * R_symetric
+    D_start_time <- proc.time()[["elapsed"]]
+    if (solver_R == "dual2") {
+      D_result <- dual2_d_cpp(C, F, R_symetric, dual2_state$factor, dual2_state$qdiag,
+                              D, alpha, min(tol_D, 1e-9), max_iter_D_newton,
+                              diagonal_Newton, max_iter_D_ls)
+    } else {
+      D_result <- DOptim(
+        A = A, d0 = D, tol = tol_D_curr,
+        max_newton_iter = max_iter_D_newton, max_ls_steps = max_iter_D_ls,
+        alpha = alpha, diagonal_Newton = diagonal_Newton
+      )
+    }
+    full_time_D_optim <- full_time_D_optim + (proc.time()[["elapsed"]] - D_start_time)
+    proposed_objective <- if (solver_R == "dual2") {
+      .dual2_objective(dual2_state, R_symetric, D_result$D, lambda, alpha, D_result$trace)
+    } else {
+      function_to_optimize(R_symetric, D_result$D, C, lambda, alpha)
+    }
     if (verbose >= 2) {
       print(paste0("Iteration ", (length(objective_history) + 1)/2, ". Objective: ", round(proposed_objective, digits_to_print), ". Objective diff: ", round(proposed_objective - objective_history[length(objective_history)], digits_to_print), ", after ", D_result$iter, " iters of D optim"))
     }
@@ -211,7 +259,7 @@ pcglassoFast <- function(
       stop("D optimization worsen the objective; this should not occur")
     }
 
-    if (improvement_D < improvement_R) {
+    if (solver_R != "dual2" && improvement_D < improvement_R) {
       new_tol_D_curr <- max(tol_D, tol_D_curr / times_tol_D_decrease)
       if ((verbose >= 3) & (tol_D < tol_D_curr)) {
         message(paste0("Decreasing tol_D_curr to ", new_tol_D_curr))
@@ -220,6 +268,7 @@ pcglassoFast <- function(
     }
 
     if (proposed_objective <= objective_history[length(objective_history)] - (tol_D * 2)) {
+      stop_reason <- "the D step was rejected"
       break
     }
     D <- D_result$D
@@ -232,7 +281,23 @@ pcglassoFast <- function(
       "primal" = R_step_primal,
       "primal_dual" = R_step_primalDual
     )
-    if (solver_R == "primal_dual") {
+    if (solver_R == "dual2") {
+      dual2_state <- dual2_r_cpp(F, D, lambda, min(tol_R, 1e-10),
+                                 max_iter_R_outer, max_iter_R, tol_QP)
+      if (!dual2_state$converged) {
+        stop("Dual2 exhausted its R sweeps at cycle ", length(objective_history) / 2,
+             " (KKT residual ", signif(dual2_state$kkt, 4), ").", call. = FALSE)
+      }
+      R_result <- list(
+        R = dual2_state$R, R_symetric = dual2_state$R, R_inv = dual2_state$R_inv,
+        proposed_objective = .dual2_objective(dual2_state, dual2_state$R, D, lambda, alpha),
+        iterations_done = dual2_state$sweeps
+      )
+      if (verbose >= 2) {
+        message("Dual2 R step: objective ", round(R_result$proposed_objective, digits_to_print),
+                " after ", dual2_state$sweeps, " sweeps.")
+      }
+    } else if (solver_R == "primal_dual") {
       R_result <- R_step(
         C, D, lambda, alpha, R, R_inv, tolerance, times_tol_R_decrease,
         tol_R, tol_R_curr, max_iter_R, max_iter_R_outer,
@@ -269,6 +334,7 @@ pcglassoFast <- function(
       )
     }
     if (!R_optimizaiton_improved_objective) {
+      stop_reason <- "the R step was rejected"
       stop_loop <- TRUE
       if (verbose >= 1) {
         message("Ending optimization as objective worsen after the R optimizaiton.")
@@ -282,9 +348,12 @@ pcglassoFast <- function(
     R_dual_box <- if (solver_R == "primal_dual") R_result$dual_box else NULL
     improvement_R <- R_result$proposed_objective - objective_history[length(objective_history)]
     objective_history <- c(objective_history, R_result$proposed_objective)
+    cycle <- length(D_iterations) + 1L
+    D_iterations[cycle] <- as.integer(D_result[["iterations_done"]])
+    R_iterations[cycle] <- as.integer(R_result[["iterations_done"]])
 
     # decrease tol_R_curr
-    if ((improvement_R * 10 < improvement_D) | (improvement_D < tolerance)) {
+    if (solver_R != "dual2" && (improvement_R * 10 < improvement_D || improvement_D < tolerance)) {
       new_tol_R_curr <- max(tol_R_curr / times_tol_R_decrease, tol_R)
       if ((verbose >= 3) & (new_tol_R_curr < tol_R_curr)){
         message(paste0("Decreasing tol_R_curr to ", new_tol_R_curr))
@@ -293,7 +362,22 @@ pcglassoFast <- function(
     }
 
     # loop
-    stop_loop <- (objective_history[length(objective_history)] - objective_history[length(objective_history) - 2] < tolerance)
+    history_length <- length(objective_history)
+    cycle_improvement <- objective_history[history_length] - objective_history[history_length - 2L]
+    stop_loop <- cycle_improvement < tolerance
+    if (multiple_thresholds && cycle_improvement < thresholds[next_threshold]) {
+      elapsed <- proc.time()[["elapsed"]] - start_elapsed
+      index <- length(checkpoints) + 1L
+      checkpoints[[index]] <- list(
+        R = R, D = D, R_inv = R_inv, qp_diagnostics = qp_diagnostics,
+        history_length = history_length, full_time_D_optim = full_time_D_optim,
+        optimization_time = as.difftime(elapsed, units = "secs")
+      )
+      while (next_threshold <= length(thresholds) && cycle_improvement < thresholds[next_threshold]) {
+        checkpoint_index[next_threshold] <- index
+        next_threshold <- next_threshold + 1L
+      }
+    }
     if ((verbose >= 1) && stop_loop) {
       message(paste0("Ending optimization after ", floor(length(objective_history)/2), " iterations as objective improved less than a tolerance (", tolerance, ")"))
     }
@@ -303,15 +387,66 @@ pcglassoFast <- function(
     }
   }
 
-  ending_time <- Sys.time()
-  optimization_time <- ending_time - strating_time
+  optimization_time <- as.difftime(proc.time()[["elapsed"]] - start_elapsed, units = "secs")
 
   if (verbose >= 1) {
     print(paste0("Optimization took ", round(optimization_time, 3), " ", attr(optimization_time, "units")))
   }
 
+  if (!is.null(qp_diagnostics) && verbose >= 1 && qp_diagnostics$unconverged > 0) {
+    message(qp_diagnostics$unconverged, " of ", qp_diagnostics$calls,
+            " QP solves reached their iteration limit without meeting tol_QP (",
+            tol_QP, "). See qp_diagnostics.")
+  }
+  if (!multiple_thresholds) {
+    return(.pcglasso_fit_result(R, D, R_inv, S, objective_history, optimization_time,
+                                full_time_D_optim, qp_diagnostics, tol_QP,
+                                D_iterations, R_iterations, solver_R))
+  }
+
+  fits <- lapply(checkpoints, function(state) {
+    cycles <- seq_len((state$history_length - 1L) %/% 2L)
+    .pcglasso_fit_result(
+      state$R, state$D, state$R_inv, S, objective_history[seq_len(state$history_length)],
+      state$optimization_time, state$full_time_D_optim, state$qp_diagnostics, tol_QP,
+      D_iterations[cycles], R_iterations[cycles], solver_R
+    )
+  })
+  results <- fits[checkpoint_index]
+  labels <- as.character(thresholds)
+  if (anyDuplicated(labels)) labels <- sprintf("%.17g", thresholds)
+  names(results) <- labels
+  if (anyNA(checkpoint_index)) {
+    warning("Tolerances not reached because ", stop_reason, ": ",
+            paste(labels[is.na(checkpoint_index)], collapse = ", "), call. = FALSE)
+  }
+  results
+}
+
+.normalize_solver_name <- function(name) {
+  name <- tolower(name)
+  # These abbreviations selected the original dual solver before Dual2 was added.
+  name[name %in% c("d", "du", "dua")] <- "dual"
+  name
+}
+
+.dual2_objective <- function(state, R, D, lambda, alpha, trace = sum(state$qdiag)) {
+  state$logdet + 2 * (1 - alpha) * sum(log(D)) - trace -
+    2 * lambda * sum(abs(R[upper.tri(R)]))
+}
+
+.pcglasso_fit_result <- function(R, D, R_inv, S, objective_history, optimization_time,
+                                full_time_D_optim, qp_diagnostics, tol_QP,
+                                D_iterations, R_iterations, solver_R) {
   R <- (R + t(R))/2
   D <- as.vector(D)
+  if (solver_R == "dual2") {
+    # Remove roundoff in diag(R) while preserving the fitted precision and covariance.
+    scale <- sqrt(diag(R))
+    R <- cov2cor(R)
+    D <- D * scale
+    R_inv <- R_inv * tcrossprod(scale)
+  }
   D <- D / sqrt(diag(S))
   if (is.null(R_inv)) {
     R_inv <- solve(R)
@@ -319,11 +454,6 @@ pcglassoFast <- function(
   if (!is.null(qp_diagnostics)) {
     qp_diagnostics$tolerance <- tol_QP
     qp_diagnostics$all_converged <- qp_diagnostics$unconverged == 0
-    if (verbose >= 1 && !qp_diagnostics$all_converged) {
-      message(qp_diagnostics$unconverged, " of ", qp_diagnostics$calls,
-              " QP solves reached their iteration limit without meeting tol_QP (",
-              tol_QP, "). See qp_diagnostics.")
-    }
   }
   list(
     "Sinv" = R * (D %o% D),
@@ -334,7 +464,10 @@ pcglassoFast <- function(
     "n_iters" = floor(length(objective_history)/2),
     "objective" = objective_history,
     "optimization_time" = optimization_time,
-    "qp_diagnostics" = qp_diagnostics
+    "qp_diagnostics" = qp_diagnostics,
+    "full_time_D_optim" = full_time_D_optim,
+    "D_iterations" = D_iterations,
+    "R_iterations" = R_iterations
   )
 }
 

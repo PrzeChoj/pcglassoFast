@@ -17,6 +17,18 @@ primalDualOuterCpp <- function(S, R, U, lambda, outerMaxIter, outerTol, qpMaxIte
     .Call(`_pcglassoFast_primalDualOuterCpp`, S, R, U, lambda, outerMaxIter, outerTol, qpMaxIter, qpTol)
 }
 
+dual2_r_cpp <- function(F, d, lambda, tolerance, max_sweeps, max_qp, qp_tolerance) {
+    .Call(`_pcglassoFast_dual2_r_cpp`, F, d, lambda, tolerance, max_sweeps, max_qp, qp_tolerance)
+}
+
+dual2_init_cpp <- function(C, R, d) {
+    .Call(`_pcglassoFast_dual2_init_cpp`, C, R, d)
+}
+
+dual2_d_cpp <- function(C, F, R, factor, qdiag, d, alpha, tolerance, max_iter, diagonal_newton, max_ls = 60L) {
+    .Call(`_pcglassoFast_dual2_d_cpp`, C, F, R, factor, qdiag, d, alpha, tolerance, max_iter, diagonal_newton, max_ls)
+}
+
 updateBeta <- function(beta, Qinv_ii, Qinv_beta, s, lambda, p) {
     invisible(.Call(`_pcglassoFast_updateBeta`, beta, Qinv_ii, Qinv_beta, s, lambda, p))
 }

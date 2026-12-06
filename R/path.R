@@ -29,15 +29,15 @@
 #' @param tolerance (double > 0) Outer loop convergence threshold per \eqn{\lambda}; stops when
 #'   objective improvement in a single iteration < tolerance.
 #' @param solver_R (character) Optimization method for R-step: \code{"dual"} (Fortran,
-#'   default), \code{"primal"} (C++), or \code{"primal_dual"} (C++).
+#'   default), \code{"primal"}, \code{"primal_dual"}, or the experimental
+#'   C++ solver \code{"Dual2"}.
 #' @param tol_R,max_iter_R,max_iter_R_outer,tol_D,max_iter_D_newton,max_iter_D_ls,diagonal_Newton
 #'   Tuning parameters passed to \code{\link{pcglassoFast}} for each \eqn{\lambda}.
 #' @param verbose (integer, 0--5) Logging detail. 0 = silent; 1 = termination reason;
 #'   2 = objective; 3--4 = tolerance adaptation; 5 = detailed R-step diagnostics.
 #' @param tol_QP (finite double > 0) Projected KKT tolerance for each box-constrained
-#'   quadratic subproblem of \code{solver_R = "primal_dual"}. Default: \code{1e-10}.
-#'   Passed unchanged to \code{\link{pcglassoFast}} at every \eqn{\lambda}, independently
-#'   of \code{tol_R} and \code{tolerance}. Unused by the other solvers.
+#'   quadratic subproblem of \code{"primal_dual"} and \code{"Dual2"}. Default: \code{1e-10}.
+#'   Passed to \code{\link{pcglassoFast}} at every \eqn{\lambda}.
 #' @param edge_tol (finite double >= 0) Numerical threshold for detecting edges on
 #'   the R scale: an off-diagonal entry is an edge when \code{abs(R[i,j]) > edge_tol}.
 #'   Default: \code{1e-8}. Use \code{0} for exact comparison with zero. This controls
@@ -141,7 +141,7 @@ pcglassoPath <- function(
     # controls passed to pcglassoFast
     max_iter = 1000,
     tolerance = 1e-3,
-    solver_R = c("dual", "primal", "primal_dual"),
+    solver_R = c("dual", "primal", "primal_dual", "dual2"),
     tol_R = 1e-8,
     max_iter_R = 100,
     max_iter_R_outer = 500000,
@@ -152,9 +152,13 @@ pcglassoPath <- function(
     verbose = 0,
     tol_QP = 1e-10,
     edge_tol = 1e-8) {
-  solver_R <- tolower(solver_R)
+  solver_R <- .normalize_solver_name(solver_R)
   solver_R <- match.arg(solver_R)
   .validate_edge_tol(edge_tol)
+  if (!is.numeric(tolerance) || !is.null(dim(tolerance)) || length(tolerance) != 1L ||
+      !is.finite(tolerance) || tolerance <= 0) {
+    stop("tolerance must be a single finite, positive number for pcglassoPath().", call. = FALSE)
+  }
   if (!is.numeric(tol_QP) || length(tol_QP) != 1L ||
       !is.finite(tol_QP) || tol_QP <= 0) {
     stop("tol_QP must be a finite, positive number.", call. = FALSE)
@@ -183,7 +187,6 @@ pcglassoPath <- function(
     all(is.finite(D0)), all(D0 > 0),
     is.numeric(alpha), alpha < 1,
     is.numeric(nlambda), nlambda >= 1,
-    is.numeric(tolerance), tolerance > 0,
     max_iter >= 1,
     is.null(lambdas) || is.numeric(lambdas),
     min_lambda_ratio >= 0 && min_lambda_ratio <= 1,

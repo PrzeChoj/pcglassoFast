@@ -78,6 +78,57 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// dual2_r_cpp
+Rcpp::List dual2_r_cpp(const arma::mat& F, const arma::vec& d, double lambda, double tolerance, int max_sweeps, int max_qp, double qp_tolerance);
+RcppExport SEXP _pcglassoFast_dual2_r_cpp(SEXP FSEXP, SEXP dSEXP, SEXP lambdaSEXP, SEXP toleranceSEXP, SEXP max_sweepsSEXP, SEXP max_qpSEXP, SEXP qp_toleranceSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type F(FSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type d(dSEXP);
+    Rcpp::traits::input_parameter< double >::type lambda(lambdaSEXP);
+    Rcpp::traits::input_parameter< double >::type tolerance(toleranceSEXP);
+    Rcpp::traits::input_parameter< int >::type max_sweeps(max_sweepsSEXP);
+    Rcpp::traits::input_parameter< int >::type max_qp(max_qpSEXP);
+    Rcpp::traits::input_parameter< double >::type qp_tolerance(qp_toleranceSEXP);
+    rcpp_result_gen = Rcpp::wrap(dual2_r_cpp(F, d, lambda, tolerance, max_sweeps, max_qp, qp_tolerance));
+    return rcpp_result_gen;
+END_RCPP
+}
+// dual2_init_cpp
+Rcpp::List dual2_init_cpp(const arma::mat& C, const arma::mat& R, const arma::vec& d);
+RcppExport SEXP _pcglassoFast_dual2_init_cpp(SEXP CSEXP, SEXP RSEXP, SEXP dSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type C(CSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type R(RSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type d(dSEXP);
+    rcpp_result_gen = Rcpp::wrap(dual2_init_cpp(C, R, d));
+    return rcpp_result_gen;
+END_RCPP
+}
+// dual2_d_cpp
+Rcpp::List dual2_d_cpp(const arma::mat& C, const arma::mat& F, const arma::mat& R, const arma::mat& factor, const arma::vec& qdiag, const arma::vec& d, double alpha, double tolerance, int max_iter, bool diagonal_newton, int max_ls);
+RcppExport SEXP _pcglassoFast_dual2_d_cpp(SEXP CSEXP, SEXP FSEXP, SEXP RSEXP, SEXP factorSEXP, SEXP qdiagSEXP, SEXP dSEXP, SEXP alphaSEXP, SEXP toleranceSEXP, SEXP max_iterSEXP, SEXP diagonal_newtonSEXP, SEXP max_lsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type C(CSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type F(FSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type R(RSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type factor(factorSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type qdiag(qdiagSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type d(dSEXP);
+    Rcpp::traits::input_parameter< double >::type alpha(alphaSEXP);
+    Rcpp::traits::input_parameter< double >::type tolerance(toleranceSEXP);
+    Rcpp::traits::input_parameter< int >::type max_iter(max_iterSEXP);
+    Rcpp::traits::input_parameter< bool >::type diagonal_newton(diagonal_newtonSEXP);
+    Rcpp::traits::input_parameter< int >::type max_ls(max_lsSEXP);
+    rcpp_result_gen = Rcpp::wrap(dual2_d_cpp(C, F, R, factor, qdiag, d, alpha, tolerance, max_iter, diagonal_newton, max_ls));
+    return rcpp_result_gen;
+END_RCPP
+}
 // updateBeta
 void updateBeta(arma::vec& beta, const arma::mat& Qinv_ii, arma::vec& Qinv_beta, const arma::vec& s, double lambda, int p);
 RcppExport SEXP _pcglassoFast_updateBeta(SEXP betaSEXP, SEXP Qinv_iiSEXP, SEXP Qinv_betaSEXP, SEXP sSEXP, SEXP lambdaSEXP, SEXP pSEXP) {
