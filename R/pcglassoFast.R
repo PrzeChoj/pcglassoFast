@@ -287,7 +287,7 @@ pcglassoFast <- function(
     }
     R_optimizaiton_improved_objective <-
       R_result$proposed_objective -
-        objective_history[length(objective_history)] > -2 * tolerance
+        objective_history[length(objective_history)] > -0.1 * tolerance
     if (
       !is.logical(R_optimizaiton_improved_objective) ||
         length(R_optimizaiton_improved_objective) != 1L ||
