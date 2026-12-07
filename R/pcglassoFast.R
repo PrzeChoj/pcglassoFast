@@ -441,6 +441,26 @@ R_step_dual <- function(C, D, lambda, alpha, R_curr, R_inv_curr, tolerance_full_
   # Allow for roundoff at the scale of S_for_dual, even when lambda is zero.
   roundoff_margin <- 8 * .Machine$double.eps * max(1, abs(S_for_dual))
   dual_constraint_limit <- 1.1 * lambda + roundoff_margin
+  max_offdiag_error <- function(R_inv) {
+    difference <- R_inv - S_for_dual
+    diag(difference) <- 0
+    max(abs(difference))
+  }
+
+  # This rescaling targets the first R step from default start "C".
+  # For an unregularized inverse-covariance start, W = solve(R0) satisfies
+  # cov2cor(W) = C = cov2cor(S). Scaling W to the updated D therefore gives
+  # D C D, the center of the off-diagonal dual box.
+  if (iteration_number == 1 && all(diag(R_inv_curr) > 0) &&
+      max_offdiag_error(R_inv_curr) > dual_constraint_limit) {
+    scale <- D / sqrt(diag(R_inv_curr))
+    rescaled <- R_inv_curr * (scale %o% scale)
+    if (all(is.finite(rescaled)) && all(diag(rescaled) > 0) &&
+        max_offdiag_error(rescaled) <= dual_constraint_limit) {
+      R_inv_curr <- rescaled
+    }
+  }
+
   iterations_in_dual_done <- 0
   repeat {
     remaining_sweeps <- max_iter_R_outer - iterations_in_dual_done
@@ -478,11 +498,7 @@ R_step_dual <- function(C, D, lambda, alpha, R_curr, R_inv_curr, tolerance_full_
 
     smallest_eigen_value <- eigen(resR$R_symetric, TRUE, TRUE)$values[p]
     R_positive_definite <- (smallest_eigen_value > 0)
-    dual_constraint_error <- {
-      error_matrix <- resR$Rinv - S_for_dual
-      diag(error_matrix) <- 0 # dual constraint involve only off-diagonal
-      max(abs(error_matrix))
-    }
+    dual_constraint_error <- max_offdiag_error(resR$Rinv)
     dual_constraint_satisfied <- dual_constraint_error <= dual_constraint_limit
     objective_change <- proposed_objective - prev_objective
     objective_is_better <- objective_change > -0.1 * tolerance_full_optimization
